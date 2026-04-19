@@ -23,6 +23,7 @@ import {
   feedbackService,
   logActivity,
 } from "../services/index.js";
+import { grantsForAgentMembership } from "../services/invite-grants.js";
 import type { StorageService } from "../storage/types.js";
 import { assertBoard, assertCompanyAccess, assertInstanceAdmin, getActorInfo } from "./authz.js";
 
@@ -269,7 +270,8 @@ export function companyRoutes(db: Db, storage?: StorageService) {
     if (!(req.actor.source === "local_implicit" || req.actor.isInstanceAdmin)) {
       throw forbidden("Instance admin required");
     }
-    const company = await svc.create(req.body);
+    const { autoGrantAgentIds = [], ...createPayload } = req.body;
+    const company = await svc.create(createPayload);
     await access.ensureMembership(company.id, "user", req.actor.userId ?? "local-board", "owner", "active");
     await logActivity(db, {
       companyId: company.id,
@@ -292,7 +294,54 @@ export function companyRoutes(db: Db, storage?: StorageService) {
         req.actor.userId ?? "board",
       );
     }
-    res.status(201).json(company);
+
+    const grantedAgents: Array<{ agentId: string; homeCompanyId: string }> = [];
+    const skippedAgents: Array<{ agentId: string; reason: string }> = [];
+    for (const agentId of autoGrantAgentIds) {
+      const agentRecord = await agents.getById(agentId);
+      if (!agentRecord) {
+        skippedAgents.push({ agentId, reason: "not_found" });
+        continue;
+      }
+      if (agentRecord.companyId === company.id) {
+        skippedAgents.push({ agentId, reason: "home_company_conflict" });
+        continue;
+      }
+      if (agentRecord.status === "terminated") {
+        skippedAgents.push({ agentId, reason: "terminated" });
+        continue;
+      }
+      await access.ensureMembership(company.id, "agent", agentId, "member", "active");
+      await access.setPrincipalGrants(
+        company.id,
+        "agent",
+        agentId,
+        grantsForAgentMembership("member"),
+        req.actor.userId ?? null,
+      );
+      await logActivity(db, {
+        companyId: company.id,
+        actorType: "user",
+        actorId: req.actor.userId ?? "board",
+        action: "agent_membership.granted",
+        entityType: "agent",
+        entityId: agentId,
+        details: {
+          membershipRole: "member",
+          homeCompanyId: agentRecord.companyId,
+          reason: "company_create_auto_grant",
+        },
+      });
+      grantedAgents.push({ agentId, homeCompanyId: agentRecord.companyId });
+    }
+
+    res.status(201).json({
+      ...company,
+      autoGrant:
+        autoGrantAgentIds.length > 0
+          ? { granted: grantedAgents, skipped: skippedAgents }
+          : undefined,
+    });
   });
 
   router.patch("/:companyId", async (req, res) => {

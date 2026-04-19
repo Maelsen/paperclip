@@ -100,6 +100,10 @@ export const queryKeys = {
     userCompanyAccess: (userId: string) => ["access", "user-company-access", userId] as const,
     invite: (token: string) => ["access", "invite", token] as const,
     currentBoardAccess: ["access", "current-board-access"] as const,
+    agentMembershipsForCompany: (companyId: string) =>
+      ["access", "agent-memberships", "by-company", companyId] as const,
+    companyMembershipsForAgent: (agentId: string) =>
+      ["access", "agent-memberships", "by-agent", agentId] as const,
   },
   auth: {
     session: ["auth", "session"] as const,

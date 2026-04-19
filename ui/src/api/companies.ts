@@ -21,8 +21,16 @@ export const companiesApi = {
     name: string;
     description?: string | null;
     budgetMonthlyCents?: number;
+    autoGrantAgentIds?: string[];
   }) =>
-    api.post<Company>("/companies", data),
+    api.post<
+      Company & {
+        autoGrant?: {
+          granted: Array<{ agentId: string; homeCompanyId: string }>;
+          skipped: Array<{ agentId: string; reason: string }>;
+        };
+      }
+    >("/companies", data),
   update: (
     companyId: string,
     data: Partial<

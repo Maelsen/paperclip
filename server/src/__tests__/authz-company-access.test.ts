@@ -104,6 +104,146 @@ describe("assertCompanyAccess", () => {
 
     expect(() => assertCompanyAccess(req, "company-1")).not.toThrow();
   });
+
+  it("allows agent actors to access their home company without membership rows", () => {
+    const req = makeReq({
+      method: "POST",
+      actor: {
+        type: "agent",
+        agentId: "agent-1",
+        companyId: "company-home",
+        source: "agent_jwt",
+      },
+    });
+
+    expect(() => assertCompanyAccess(req, "company-home")).not.toThrow();
+  });
+
+  it("allows agent actors with active cross-company membership to read", () => {
+    const req = makeReq({
+      method: "GET",
+      actor: {
+        type: "agent",
+        agentId: "agent-1",
+        companyId: "company-home",
+        source: "agent_jwt",
+        companyIds: ["company-home", "company-other"],
+        memberships: [
+          { companyId: "company-other", membershipRole: "member", status: "active" },
+        ],
+      },
+    });
+
+    expect(() => assertCompanyAccess(req, "company-other")).not.toThrow();
+  });
+
+  it("allows agent actors with active cross-company membership to write as member", () => {
+    const req = makeReq({
+      method: "POST",
+      actor: {
+        type: "agent",
+        agentId: "agent-1",
+        companyId: "company-home",
+        source: "agent_jwt",
+        companyIds: ["company-home", "company-other"],
+        memberships: [
+          { companyId: "company-other", membershipRole: "member", status: "active" },
+        ],
+      },
+    });
+
+    expect(() => assertCompanyAccess(req, "company-other")).not.toThrow();
+  });
+
+  it("rejects agent reader memberships for writes", () => {
+    const req = makeReq({
+      method: "POST",
+      actor: {
+        type: "agent",
+        agentId: "agent-1",
+        companyId: "company-home",
+        source: "agent_jwt",
+        companyIds: ["company-home", "company-other"],
+        memberships: [
+          { companyId: "company-other", membershipRole: "reader", status: "active" },
+        ],
+      },
+    });
+
+    expect(() => assertCompanyAccess(req, "company-other")).toThrow("Reader access is read-only");
+  });
+
+  it("allows agent reader memberships to read", () => {
+    const req = makeReq({
+      method: "GET",
+      actor: {
+        type: "agent",
+        agentId: "agent-1",
+        companyId: "company-home",
+        source: "agent_jwt",
+        companyIds: ["company-home", "company-other"],
+        memberships: [
+          { companyId: "company-other", membershipRole: "reader", status: "active" },
+        ],
+      },
+    });
+
+    expect(() => assertCompanyAccess(req, "company-other")).not.toThrow();
+  });
+
+  it("rejects agent actors without membership in the target company", () => {
+    const req = makeReq({
+      method: "GET",
+      actor: {
+        type: "agent",
+        agentId: "agent-1",
+        companyId: "company-home",
+        source: "agent_jwt",
+        companyIds: ["company-home"],
+        memberships: [],
+      },
+    });
+
+    expect(() => assertCompanyAccess(req, "company-other")).toThrow(
+      "Agent key cannot access another company",
+    );
+  });
+
+  it("rejects agent actors whose membership is revoked", () => {
+    const req = makeReq({
+      method: "GET",
+      actor: {
+        type: "agent",
+        agentId: "agent-1",
+        companyId: "company-home",
+        source: "agent_jwt",
+        companyIds: ["company-home"],
+        memberships: [
+          { companyId: "company-other", membershipRole: "member", status: "revoked" },
+        ],
+      },
+    });
+
+    expect(() => assertCompanyAccess(req, "company-other")).toThrow(
+      "Agent key cannot access another company",
+    );
+  });
+
+  it("rejects legacy agent actors without membership data when accessing another company", () => {
+    const req = makeReq({
+      method: "GET",
+      actor: {
+        type: "agent",
+        agentId: "agent-1",
+        companyId: "company-home",
+        source: "agent_jwt",
+      },
+    });
+
+    expect(() => assertCompanyAccess(req, "company-other")).toThrow(
+      "Agent key cannot access another company",
+    );
+  });
 });
 
 describe("assertBoardOrgAccess", () => {

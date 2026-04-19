@@ -13,6 +13,23 @@ function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
+async function loadAgentMemberships(db: Db, agentId: string) {
+  return db
+    .select({
+      companyId: companyMemberships.companyId,
+      membershipRole: companyMemberships.membershipRole,
+      status: companyMemberships.status,
+    })
+    .from(companyMemberships)
+    .where(
+      and(
+        eq(companyMemberships.principalType, "agent"),
+        eq(companyMemberships.principalId, agentId),
+        eq(companyMemberships.status, "active"),
+      ),
+    );
+}
+
 interface ActorMiddlewareOptions {
   deploymentMode: DeploymentMode;
   resolveSession?: (req: Request) => Promise<BetterAuthSessionResult | null>;
@@ -148,10 +165,13 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         return;
       }
 
+      const memberships = await loadAgentMemberships(db, claims.sub);
       req.actor = {
         type: "agent",
         agentId: claims.sub,
         companyId: claims.company_id,
+        companyIds: memberships.map((row) => row.companyId),
+        memberships,
         keyId: undefined,
         runId: runIdHeader || claims.run_id || undefined,
         source: "agent_jwt",
@@ -176,10 +196,13 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
       return;
     }
 
+    const memberships = await loadAgentMemberships(db, key.agentId);
     req.actor = {
       type: "agent",
       agentId: key.agentId,
       companyId: key.companyId,
+      companyIds: memberships.map((row) => row.companyId),
+      memberships,
       keyId: key.id,
       runId: runIdHeader || undefined,
       source: "agent_key",

@@ -41,8 +41,21 @@ export function assertInstanceAdmin(req: Request) {
 
 export function assertCompanyAccess(req: Request, companyId: string) {
   assertAuthenticated(req);
-  if (req.actor.type === "agent" && req.actor.companyId !== companyId) {
-    throw forbidden("Agent key cannot access another company");
+  if (req.actor.type === "agent") {
+    if (req.actor.companyId === companyId) {
+      return;
+    }
+    const memberships = req.actor.memberships ?? [];
+    const membership = memberships.find((item) => item.companyId === companyId);
+    if (!membership || membership.status !== "active") {
+      throw forbidden("Agent key cannot access another company");
+    }
+    const method = typeof req.method === "string" ? req.method.toUpperCase() : "GET";
+    const isSafeMethod = ["GET", "HEAD", "OPTIONS"].includes(method);
+    if (!isSafeMethod && membership.membershipRole === "reader") {
+      throw forbidden("Reader access is read-only");
+    }
+    return;
   }
   if (req.actor.type === "board" && req.actor.source !== "local_implicit") {
     const allowedCompanies = req.actor.companyIds ?? [];

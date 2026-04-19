@@ -80,7 +80,10 @@ import { AgentIcon, AgentIconPicker } from "../components/AgentIconPicker";
 import { RunTranscriptView, type TranscriptMode } from "../components/transcript/RunTranscriptView";
 import {
   isUuidLike,
+  AGENT_COMPANY_MEMBERSHIP_ROLES,
+  AGENT_COMPANY_MEMBERSHIP_ROLE_LABELS,
   type Agent,
+  type AgentCompanyMembershipRole,
   type AgentSkillEntry,
   type AgentSkillSnapshot,
   type AgentDetail as AgentDetailRecord,
@@ -91,6 +94,15 @@ import {
   type LiveEvent,
   type WorkspaceOperation,
 } from "@paperclipai/shared";
+import { accessApi } from "../api/access";
+import { companiesApi } from "../api/companies";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { redactHomePathUserSegments, redactHomePathUserSegmentsInValue } from "@paperclipai/adapter-utils";
 import { agentRouteRef } from "../lib/utils";
 import {
@@ -224,13 +236,14 @@ function scrollToContainerBottom(container: ScrollContainer, behavior: ScrollBeh
   container.scrollTo({ top: container.scrollHeight, behavior });
 }
 
-type AgentDetailView = "dashboard" | "instructions" | "configuration" | "skills" | "runs" | "budget";
+type AgentDetailView = "dashboard" | "instructions" | "configuration" | "skills" | "runs" | "budget" | "access";
 
 function parseAgentDetailView(value: string | null): AgentDetailView {
   if (value === "instructions" || value === "prompts") return "instructions";
   if (value === "configure" || value === "configuration") return "configuration";
   if (value === "skills") return "skills";
   if (value === "budget") return "budget";
+  if (value === "access") return "access";
   if (value === "runs") return value;
   return "dashboard";
 }
@@ -1012,6 +1025,7 @@ export function AgentDetail() {
               { value: "configuration", label: "Configuration" },
               { value: "runs", label: "Runs" },
               { value: "budget", label: "Budget" },
+              { value: "access", label: "Access" },
             ]}
             value={activeView}
             onValueChange={(value) => navigate(`/agents/${canonicalAgentRef}/${value}`)}
@@ -1147,6 +1161,13 @@ export function AgentDetail() {
           />
         </div>
       ) : null}
+
+      {activeView === "access" && (
+        <AgentAccessTab
+          agent={agent}
+          homeCompanyId={resolvedCompanyId ?? agent.companyId}
+        />
+      )}
     </div>
   );
 }
@@ -4114,3 +4135,254 @@ function KeysTab({ agentId, companyId }: { agentId: string; companyId?: string }
     </div>
   );
 }
+
+/* ---- Access Tab ---- */
+
+function AgentAccessTab({
+  agent,
+  homeCompanyId,
+}: {
+  agent: AgentDetailRecord;
+  homeCompanyId: string;
+}) {
+  const queryClient = useQueryClient();
+  const { pushToast } = useToastActions();
+
+  const membershipsQuery = useQuery({
+    queryKey: queryKeys.access.companyMembershipsForAgent(agent.id),
+    queryFn: () => accessApi.listCompanyMembershipsForAgent(agent.id),
+  });
+
+  // Companies list is required for the grant-form so the admin can pick a
+  // target company. We also use it to look up the home-company name since the
+  // agent record only carries the id.
+  const companiesQuery = useQuery({
+    queryKey: queryKeys.companies.all,
+    queryFn: () => companiesApi.list(),
+  });
+
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>("");
+  const [selectedRole, setSelectedRole] = useState<AgentCompanyMembershipRole>("member");
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const grantMutation = useMutation({
+    mutationFn: async (input: {
+      companyId: string;
+      membershipRole: AgentCompanyMembershipRole;
+    }) => {
+      return accessApi.grantAgentMembership(input.companyId, agent.id, {
+        membershipRole: input.membershipRole,
+      });
+    },
+    onSuccess: async (_membership, input) => {
+      setActionError(null);
+      setSelectedCompanyId("");
+      setSelectedRole("member");
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.access.companyMembershipsForAgent(agent.id),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.access.agentMembershipsForCompany(input.companyId),
+      });
+      pushToast({ title: "Access granted", tone: "success" });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError) {
+        setActionError(err.message);
+      } else {
+        setActionError("Failed to grant access");
+      }
+    },
+  });
+
+  const revokeMutation = useMutation({
+    mutationFn: async (companyId: string) => {
+      return accessApi.revokeAgentMembership(companyId, agent.id);
+    },
+    onSuccess: async (_membership, companyId) => {
+      setActionError(null);
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.access.companyMembershipsForAgent(agent.id),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.access.agentMembershipsForCompany(companyId),
+      });
+      pushToast({ title: "Access revoked", tone: "success" });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError) {
+        setActionError(err.message);
+      } else {
+        setActionError("Failed to revoke access");
+      }
+    },
+  });
+
+  const companiesById = useMemo(() => {
+    const map = new Map<string, { id: string; name: string }>();
+    for (const c of companiesQuery.data ?? []) {
+      map.set(c.id, { id: c.id, name: c.name });
+    }
+    return map;
+  }, [companiesQuery.data]);
+
+  const memberships = membershipsQuery.data?.memberships ?? [];
+  const activeCrossCompany = memberships.filter(
+    (m) => m.companyId !== homeCompanyId && m.status !== "revoked",
+  );
+  const grantedCompanyIds = new Set(activeCrossCompany.map((m) => m.companyId));
+
+  const availableCompanies = (companiesQuery.data ?? []).filter(
+    (c) => c.id !== homeCompanyId && !grantedCompanyIds.has(c.id),
+  );
+
+  const homeCompany = companiesById.get(homeCompanyId);
+
+  return (
+    <div className="max-w-3xl space-y-6">
+      <div>
+        <h3 className="text-sm font-medium mb-1">Access</h3>
+        <p className="text-xs text-muted-foreground">
+          Companies this agent can read and act in. The home company is always
+          included; additional companies make this agent a cross-company guest
+          with the chosen role.
+        </p>
+      </div>
+
+      <div className="border border-border rounded-lg divide-y divide-border">
+        <div className="flex items-center justify-between px-4 py-3">
+          <div>
+            <div className="text-sm font-medium">
+              {homeCompany?.name ?? homeCompanyId}
+            </div>
+            <div className="text-xs text-muted-foreground">Home company</div>
+          </div>
+          <span className="text-xs text-muted-foreground">owner</span>
+        </div>
+        {activeCrossCompany.length === 0 && (
+          <div className="px-4 py-3 text-xs text-muted-foreground">
+            No cross-company access granted.
+          </div>
+        )}
+        {activeCrossCompany.map((membership) => {
+          const company = companiesById.get(membership.companyId);
+          return (
+            <div
+              key={membership.id}
+              className="flex items-center justify-between px-4 py-3"
+            >
+              <div>
+                <div className="text-sm font-medium">
+                  {membership.companyName ?? company?.name ?? membership.companyId}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {membership.membershipRole
+                    ? AGENT_COMPANY_MEMBERSHIP_ROLE_LABELS[
+                        membership.membershipRole as AgentCompanyMembershipRole
+                      ] ?? membership.membershipRole
+                    : "—"}
+                  {" · "}
+                  {membership.status}
+                </div>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={revokeMutation.isPending}
+                onClick={() => revokeMutation.mutate(membership.companyId)}
+              >
+                Revoke
+              </Button>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="border border-border rounded-lg p-4 space-y-3">
+        <div className="text-sm font-medium">Grant access to another company</div>
+        {availableCompanies.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No other companies available — the agent is already a member
+            everywhere or no other companies exist on this instance.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="flex-1">
+              <label className="block text-xs text-muted-foreground mb-1">
+                Company
+              </label>
+              <Select
+                value={selectedCompanyId}
+                onValueChange={(value) => setSelectedCompanyId(value)}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Select a company" />
+                </SelectTrigger>
+                <SelectContent>
+                  {availableCompanies.map((company) => (
+                    <SelectItem key={company.id} value={company.id}>
+                      {company.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="w-full sm:w-40">
+              <label className="block text-xs text-muted-foreground mb-1">
+                Role
+              </label>
+              <Select
+                value={selectedRole}
+                onValueChange={(value) =>
+                  setSelectedRole(value as AgentCompanyMembershipRole)
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {AGENT_COMPANY_MEMBERSHIP_ROLES.map((role) => (
+                    <SelectItem key={role} value={role}>
+                      {AGENT_COMPANY_MEMBERSHIP_ROLE_LABELS[role]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <Button
+              disabled={!selectedCompanyId || grantMutation.isPending}
+              onClick={() => {
+                if (!selectedCompanyId) return;
+                grantMutation.mutate({
+                  companyId: selectedCompanyId,
+                  membershipRole: selectedRole,
+                });
+              }}
+            >
+              {grantMutation.isPending ? "Granting…" : "Grant"}
+            </Button>
+          </div>
+        )}
+        <p className="text-xs text-muted-foreground">
+          <strong>Member</strong> can read and create issues. <strong>Reader</strong>{" "}
+          can read only. Cross-company access is always scoped to the selected
+          company — the agent never sees companies it has not been granted.
+        </p>
+      </div>
+
+      {actionError && (
+        <p className="text-sm text-destructive">{actionError}</p>
+      )}
+
+      {membershipsQuery.isError && (
+        <p className="text-sm text-destructive">
+          Failed to load memberships:{" "}
+          {membershipsQuery.error instanceof Error
+            ? membershipsQuery.error.message
+            : "unknown error"}
+        </p>
+      )}
+    </div>
+  );
+}
+

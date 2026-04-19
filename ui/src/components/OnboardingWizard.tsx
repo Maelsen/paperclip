@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { AdapterEnvironmentTestResult } from "@paperclipai/shared";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { AdapterEnvironmentTestResult, Agent } from "@paperclipai/shared";
 import { useLocation, useNavigate, useParams } from "@/lib/router";
 import { useDialog } from "../context/DialogContext";
 import { useCompany } from "../context/CompanyContext";
@@ -104,6 +104,14 @@ export function OnboardingWizard() {
   // Step 1
   const [companyName, setCompanyName] = useState("");
   const [companyGoal, setCompanyGoal] = useState("");
+  const [autoGrantAgentIds, setAutoGrantAgentIds] = useState<Set<string>>(new Set());
+  const [autoGrantReport, setAutoGrantReport] = useState<
+    | null
+    | {
+        granted: Array<{ agentId: string; homeCompanyId: string }>;
+        skipped: Array<{ agentId: string; reason: string }>;
+      }
+  >(null);
 
   // Step 2
   const [agentName, setAgentName] = useState("CEO");
@@ -186,6 +194,34 @@ export function OnboardingWizard() {
   useEffect(() => {
     if (step === 3) autoResizeTextarea();
   }, [step, taskDescription, autoResizeTextarea]);
+
+  // Fetch agents from all existing companies so Step 1 can offer auto-grant.
+  // Only runs when Step 1 is active AND the user already has at least one company.
+  const otherCompanies = useMemo(
+    () => companies.filter((c) => c.status !== "archived"),
+    [companies],
+  );
+  const otherCompanyAgentsQueries = useQueries({
+    queries: otherCompanies.map((company) => ({
+      queryKey: queryKeys.agents.list(company.id),
+      queryFn: () => agentsApi.list(company.id),
+      enabled:
+        effectiveOnboardingOpen && step === 1 && otherCompanies.length > 0 && !existingCompanyId,
+      staleTime: 30_000,
+    })),
+  });
+  const otherCompanyAgents = useMemo(() => {
+    type Entry = { agent: Agent; companyId: string; companyName: string };
+    const out: Entry[] = [];
+    otherCompanies.forEach((company, index) => {
+      const agents = otherCompanyAgentsQueries[index]?.data ?? [];
+      for (const agent of agents) {
+        if (agent.status === "terminated") continue;
+        out.push({ agent, companyId: company.id, companyName: company.name });
+      }
+    });
+    return out;
+  }, [otherCompanies, otherCompanyAgentsQueries]);
 
   const {
     data: adapterModels,
@@ -286,6 +322,8 @@ export function OnboardingWizard() {
     setError(null);
     setCompanyName("");
     setCompanyGoal("");
+    setAutoGrantAgentIds(new Set());
+    setAutoGrantReport(null);
     setAgentName("CEO");
     setAdapterType("claude_local");
     setModel("");
@@ -382,12 +420,19 @@ export function OnboardingWizard() {
   async function handleStep1Next() {
     setLoading(true);
     setError(null);
+    setAutoGrantReport(null);
     try {
-      const company = await companiesApi.create({ name: companyName.trim() });
+      const company = await companiesApi.create({
+        name: companyName.trim(),
+        autoGrantAgentIds: autoGrantAgentIds.size > 0 ? Array.from(autoGrantAgentIds) : undefined,
+      });
       setCreatedCompanyId(company.id);
       setCreatedCompanyPrefix(company.issuePrefix);
       setSelectedCompanyId(company.id);
       queryClient.invalidateQueries({ queryKey: queryKeys.companies.all });
+      if (company.autoGrant) {
+        setAutoGrantReport(company.autoGrant);
+      }
 
       if (companyGoal.trim()) {
         const parsedGoal = parseOnboardingGoalInput(companyGoal);
@@ -714,6 +759,49 @@ export function OnboardingWizard() {
                       onChange={(e) => setCompanyGoal(e.target.value)}
                     />
                   </div>
+                  {!existingCompanyId && otherCompanyAgents.length > 0 && (
+                    <div className="group">
+                      <label className="text-xs text-muted-foreground mb-1 block">
+                        Grant agents from other companies access (optional)
+                      </label>
+                      <p className="text-[11px] text-muted-foreground/80 mb-2">
+                        Selected agents get Member access to this new company on creation.
+                        Useful for HoldCo-CEO style setups where one agent orchestrates
+                        across companies.
+                      </p>
+                      <div className="max-h-40 overflow-y-auto rounded-md border border-border divide-y divide-border">
+                        {otherCompanyAgents.map(({ agent, companyName: homeName }) => {
+                          const checked = autoGrantAgentIds.has(agent.id);
+                          return (
+                            <label
+                              key={agent.id}
+                              className="flex items-center gap-2 px-3 py-2 text-sm cursor-pointer hover:bg-accent/30"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setAutoGrantAgentIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (e.target.checked) next.add(agent.id);
+                                    else next.delete(agent.id);
+                                    return next;
+                                  });
+                                }}
+                                className="h-3.5 w-3.5"
+                              />
+                              <span className="flex-1 truncate">
+                                <span className="font-medium">{agent.name}</span>
+                                <span className="text-muted-foreground text-xs ml-2">
+                                  {homeName}
+                                </span>
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -730,6 +818,26 @@ export function OnboardingWizard() {
                       </p>
                     </div>
                   </div>
+                  {autoGrantReport &&
+                    (autoGrantReport.granted.length > 0 || autoGrantReport.skipped.length > 0) && (
+                      <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs space-y-1">
+                        {autoGrantReport.granted.length > 0 && (
+                          <div>
+                            <Check className="inline h-3 w-3 mr-1 text-green-500" />
+                            Granted access to {autoGrantReport.granted.length} agent
+                            {autoGrantReport.granted.length === 1 ? "" : "s"} from other companies.
+                          </div>
+                        )}
+                        {autoGrantReport.skipped.length > 0 && (
+                          <div className="text-muted-foreground">
+                            Skipped {autoGrantReport.skipped.length}:{" "}
+                            {autoGrantReport.skipped
+                              .map((s) => `${s.agentId.slice(0, 8)}… (${s.reason})`)
+                              .join(", ")}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   <div>
                     <label className="text-xs text-muted-foreground mb-1 block">
                       Agent name

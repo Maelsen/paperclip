@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AGENT_ADAPTER_TYPES,
+  AGENT_COMPANY_MEMBERSHIP_ROLES,
   HUMAN_COMPANY_MEMBERSHIP_ROLES,
   INVITE_JOIN_TYPES,
   JOIN_REQUEST_STATUSES,
@@ -115,6 +116,12 @@ export const updateCompanyMemberWithPermissionsSchema = z.object({
 });
 
 export type UpdateCompanyMemberWithPermissions = z.infer<typeof updateCompanyMemberWithPermissionsSchema>;
+
+export const createAgentCompanyMembershipSchema = z.object({
+  membershipRole: z.enum(AGENT_COMPANY_MEMBERSHIP_ROLES).default("member"),
+});
+
+export type CreateAgentCompanyMembership = z.infer<typeof createAgentCompanyMembershipSchema>;
 
 export const updateUserCompanyAccessSchema = z.object({
   companyIds: z.array(z.string().uuid()).default([]),

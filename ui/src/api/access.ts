@@ -1,4 +1,9 @@
-import type { AgentAdapterType, JoinRequest, PermissionKey } from "@paperclipai/shared";
+import type {
+  AgentAdapterType,
+  AgentCompanyMembershipRole,
+  JoinRequest,
+  PermissionKey,
+} from "@paperclipai/shared";
 import { api } from "./client";
 
 export type HumanCompanyRole = "owner" | "admin" | "operator" | "viewer";
@@ -224,6 +229,35 @@ export type UserCompanyAccessResponse = {
   companyAccess: UserCompanyAccessEntry[];
 };
 
+export type AgentCompanyMembership = {
+  id: string;
+  companyId: string;
+  agentId: string;
+  membershipRole: AgentCompanyMembershipRole | null;
+  status: "pending" | "active" | "suspended" | "revoked";
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AgentCompanyMembershipForCompanyView = AgentCompanyMembership & {
+  agentName: string | null;
+  agentHomeCompanyId: string | null;
+  agentStatus: string | null;
+};
+
+export type AgentCompanyMembershipForAgentView = AgentCompanyMembership & {
+  companyName: string | null;
+};
+
+export type AgentMembershipsForCompany = {
+  memberships: AgentCompanyMembershipForCompanyView[];
+};
+
+export type CompanyMembershipsForAgent = {
+  homeCompanyId: string;
+  memberships: AgentCompanyMembershipForAgentView[];
+};
+
 export type CurrentBoardAccess = {
   user: { id: string; email: string | null; name: string | null; image: string | null } | null;
   userId: string;
@@ -388,4 +422,25 @@ export const accessApi = {
 
   getCurrentBoardAccess: () =>
     api.get<CurrentBoardAccess>("/cli-auth/me"),
+
+  listAgentMembershipsForCompany: (companyId: string) =>
+    api.get<AgentMembershipsForCompany>(`/companies/${companyId}/agent-memberships`),
+
+  listCompanyMembershipsForAgent: (agentId: string) =>
+    api.get<CompanyMembershipsForAgent>(`/agents/${agentId}/company-memberships`),
+
+  grantAgentMembership: (
+    companyId: string,
+    agentId: string,
+    input: { membershipRole?: AgentCompanyMembershipRole } = {},
+  ) =>
+    api.post<AgentCompanyMembership>(
+      `/companies/${companyId}/agents/${agentId}/memberships`,
+      input,
+    ),
+
+  revokeAgentMembership: (companyId: string, agentId: string) =>
+    api.delete<AgentCompanyMembership>(
+      `/companies/${companyId}/agents/${agentId}/memberships`,
+    ),
 };

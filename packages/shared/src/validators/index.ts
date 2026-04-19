@@ -265,6 +265,7 @@ export {
   updateCompanyMemberSchema,
   updateCompanyMemberWithPermissionsSchema,
   updateMemberPermissionsSchema,
+  createAgentCompanyMembershipSchema,
   searchAdminUsersQuerySchema,
   updateUserCompanyAccessSchema,
   type CreateCompanyInvite,
@@ -282,6 +283,7 @@ export {
   type UpdateCompanyMember,
   type UpdateCompanyMemberWithPermissions,
   type UpdateMemberPermissions,
+  type CreateAgentCompanyMembership,
   type SearchAdminUsersQuery,
   type UpdateUserCompanyAccess,
 } from "./access.js";

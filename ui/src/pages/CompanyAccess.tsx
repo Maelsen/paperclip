@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS, PERMISSION_KEYS, type PermissionKey } from "@paperclipai/shared";
-import { ShieldCheck, Users } from "lucide-react";
+import {
+  AGENT_COMPANY_MEMBERSHIP_ROLE_LABELS,
+  HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS,
+  PERMISSION_KEYS,
+  type AgentCompanyMembershipRole,
+  type PermissionKey,
+} from "@paperclipai/shared";
+import { Bot, ShieldCheck, Users } from "lucide-react";
 import { accessApi, type CompanyMember } from "@/api/access";
 import { ApiError } from "@/api/client";
 import { Button } from "@/components/ui/button";
@@ -297,6 +303,10 @@ export function CompanyAccess() {
         </div>
       </section>
 
+      {access?.canManageMembers ? (
+        <AgentGuestsSection companyId={selectedCompanyId} />
+      ) : null}
+
       <Dialog open={!!editingMember} onOpenChange={(open) => !open && setEditingMemberId(null)}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
@@ -472,5 +482,129 @@ function PendingJoinRequestCard({
         </div>
       </div>
     </div>
+  );
+}
+
+function AgentGuestsSection({ companyId }: { companyId: string }) {
+  const queryClient = useQueryClient();
+  const { pushToast } = useToast();
+
+  const membershipsQuery = useQuery({
+    queryKey: queryKeys.access.agentMembershipsForCompany(companyId),
+    queryFn: () => accessApi.listAgentMembershipsForCompany(companyId),
+  });
+
+  const revokeMutation = useMutation({
+    mutationFn: (agentId: string) => accessApi.revokeAgentMembership(companyId, agentId),
+    onSuccess: async (_m, agentId) => {
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.access.agentMembershipsForCompany(companyId),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.access.companyMembershipsForAgent(agentId),
+      });
+      pushToast({ title: "Agent guest revoked", tone: "success" });
+    },
+    onError: (err) => {
+      pushToast({
+        title: "Failed to revoke agent guest",
+        body: err instanceof Error ? err.message : "Unknown error",
+        tone: "error",
+      });
+    },
+  });
+
+  // Cross-company guests only — home-company agents do not require a membership
+  // row, and on the rare occasion they have one we do not want to display it as
+  // a "guest" because that would be misleading.
+  const guests = (membershipsQuery.data?.memberships ?? []).filter(
+    (m) => m.agentHomeCompanyId !== companyId && m.status !== "revoked",
+  );
+
+  return (
+    <section className="space-y-4">
+      <div className="space-y-1">
+        <div className="flex items-center gap-2">
+          <Bot className="h-4 w-4 text-muted-foreground" />
+          <h2 className="text-base font-semibold">Agent guests</h2>
+        </div>
+        <p className="max-w-3xl text-sm text-muted-foreground">
+          Agents from other companies that have been granted access here.
+          Revoke removes their ability to read or act in this company.
+        </p>
+      </div>
+
+      {membershipsQuery.isLoading ? (
+        <div className="text-sm text-muted-foreground">Loading agent guests…</div>
+      ) : membershipsQuery.error ? (
+        <div className="text-sm text-destructive">
+          Failed to load agent guests:{" "}
+          {membershipsQuery.error instanceof Error
+            ? membershipsQuery.error.message
+            : "Unknown error"}
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-xl border border-border">
+          <div className="grid grid-cols-[minmax(0,1.5fr)_120px_120px_120px] gap-3 border-b border-border px-4 py-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <div>Agent</div>
+            <div>Role</div>
+            <div>Status</div>
+            <div className="text-right">Action</div>
+          </div>
+          {guests.length === 0 ? (
+            <div className="px-4 py-8 text-sm text-muted-foreground">
+              No agent guests yet. Grant access from any agent detail page.
+            </div>
+          ) : (
+            guests.map((guest) => (
+              <div
+                key={guest.id}
+                className="grid grid-cols-[minmax(0,1.5fr)_120px_120px_120px] gap-3 border-b border-border px-4 py-3 last:border-b-0"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-medium">
+                    {guest.agentName ?? guest.agentId}
+                  </div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    Home: {guest.agentHomeCompanyId ?? "unknown"}
+                    {guest.agentStatus ? ` · ${guest.agentStatus}` : ""}
+                  </div>
+                </div>
+                <div className="text-sm">
+                  {guest.membershipRole
+                    ? AGENT_COMPANY_MEMBERSHIP_ROLE_LABELS[
+                        guest.membershipRole as AgentCompanyMembershipRole
+                      ] ?? guest.membershipRole
+                    : "—"}
+                </div>
+                <div>
+                  <Badge
+                    variant={
+                      guest.status === "active"
+                        ? "secondary"
+                        : guest.status === "suspended"
+                          ? "destructive"
+                          : "outline"
+                    }
+                  >
+                    {guest.status}
+                  </Badge>
+                </div>
+                <div className="text-right">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={revokeMutation.isPending}
+                    onClick={() => revokeMutation.mutate(guest.agentId)}
+                  >
+                    Revoke
+                  </Button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </section>
   );
 }

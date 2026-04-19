@@ -386,6 +386,14 @@ export const HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS: Record<HumanCompanyMembership
   viewer: "Viewer",
 };
 
+export const AGENT_COMPANY_MEMBERSHIP_ROLES = ["member", "reader"] as const;
+export type AgentCompanyMembershipRole = (typeof AGENT_COMPANY_MEMBERSHIP_ROLES)[number];
+
+export const AGENT_COMPANY_MEMBERSHIP_ROLE_LABELS: Record<AgentCompanyMembershipRole, string> = {
+  member: "Member",
+  reader: "Reader",
+};
+
 export const INSTANCE_USER_ROLES = ["instance_admin"] as const;
 export type InstanceUserRole = (typeof INSTANCE_USER_ROLES)[number];
 

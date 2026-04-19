@@ -1,5 +1,5 @@
 import { PERMISSION_KEYS } from "@paperclipai/shared";
-import type { HumanCompanyMembershipRole } from "@paperclipai/shared";
+import type { AgentCompanyMembershipRole, HumanCompanyMembershipRole } from "@paperclipai/shared";
 import { grantsForHumanRole } from "./company-member-roles.js";
 
 export function grantsFromDefaults(
@@ -49,6 +49,21 @@ export function agentJoinGrantsFromDefaults(
   }
   return [
     ...grants,
+    {
+      permissionKey: "tasks:assign",
+      scope: null,
+    },
+  ];
+}
+
+export function grantsForAgentMembership(
+  role: AgentCompanyMembershipRole,
+): Array<{
+  permissionKey: (typeof PERMISSION_KEYS)[number];
+  scope: Record<string, unknown> | null;
+}> {
+  if (role === "reader") return [];
+  return [
     {
       permissionKey: "tasks:assign",
       scope: null,

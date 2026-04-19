@@ -14,6 +14,7 @@ import type { Db } from "@paperclipai/db";
 import {
   assets,
   agentApiKeys,
+  agents as agentsTable,
   authUsers,
   companies,
   companyLogos,
@@ -24,6 +25,7 @@ import {
 } from "@paperclipai/db";
 import {
   acceptInviteSchema,
+  createAgentCompanyMembershipSchema,
   createCliAuthChallengeSchema,
   claimJoinRequestApiKeySchema,
   createCompanyInviteSchema,
@@ -61,7 +63,10 @@ import {
   normalizeHumanRole,
   resolveHumanInviteRole,
 } from "../services/company-member-roles.js";
-import { humanJoinGrantsFromDefaults } from "../services/invite-grants.js";
+import {
+  grantsForAgentMembership,
+  humanJoinGrantsFromDefaults,
+} from "../services/invite-grants.js";
 import {
   collapseDuplicatePendingHumanJoinRequests,
   findReusableHumanJoinRequest,
@@ -3608,6 +3613,189 @@ export function accessRoutes(
       access: currentAccess,
     });
   });
+
+  router.get("/companies/:companyId/agent-memberships", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    await assertCompanyPermission(req, companyId, "users:manage_permissions");
+    const rows = await db
+      .select({
+        id: companyMemberships.id,
+        companyId: companyMemberships.companyId,
+        agentId: companyMemberships.principalId,
+        membershipRole: companyMemberships.membershipRole,
+        status: companyMemberships.status,
+        createdAt: companyMemberships.createdAt,
+        updatedAt: companyMemberships.updatedAt,
+        agentName: agentsTable.name,
+        agentHomeCompanyId: agentsTable.companyId,
+        agentStatus: agentsTable.status,
+      })
+      .from(companyMemberships)
+      .leftJoin(agentsTable, eq(agentsTable.id, companyMemberships.principalId))
+      .where(
+        and(
+          eq(companyMemberships.companyId, companyId),
+          eq(companyMemberships.principalType, "agent"),
+        ),
+      );
+    res.json({ memberships: rows });
+  });
+
+  router.get("/agents/:agentId/company-memberships", async (req, res) => {
+    const agentId = req.params.agentId as string;
+    const agent = await agents.getById(agentId);
+    if (!agent) throw notFound("Agent not found");
+    assertCompanyAccess(req, agent.companyId);
+
+    const rows = await db
+      .select({
+        id: companyMemberships.id,
+        companyId: companyMemberships.companyId,
+        agentId: companyMemberships.principalId,
+        membershipRole: companyMemberships.membershipRole,
+        status: companyMemberships.status,
+        createdAt: companyMemberships.createdAt,
+        updatedAt: companyMemberships.updatedAt,
+        companyName: companies.name,
+      })
+      .from(companyMemberships)
+      .leftJoin(companies, eq(companies.id, companyMemberships.companyId))
+      .where(
+        and(
+          eq(companyMemberships.principalType, "agent"),
+          eq(companyMemberships.principalId, agentId),
+        ),
+      );
+    res.json({ homeCompanyId: agent.companyId, memberships: rows });
+  });
+
+  router.post(
+    "/companies/:companyId/agents/:agentId/memberships",
+    validate(createAgentCompanyMembershipSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const agentId = req.params.agentId as string;
+      await assertCompanyPermission(req, companyId, "users:manage_permissions");
+
+      const agent = await agents.getById(agentId);
+      if (!agent) throw notFound("Agent not found");
+      if (agent.companyId === companyId) {
+        throw conflict("Agent already lives in this company");
+      }
+      if (agent.status === "terminated") {
+        throw conflict("Agent is terminated");
+      }
+
+      const membershipRole = (req.body.membershipRole ?? "member") as
+        | "member"
+        | "reader";
+
+      const membership = await access.ensureMembership(
+        companyId,
+        "agent",
+        agentId,
+        membershipRole,
+        "active",
+      );
+
+      const grants = grantsForAgentMembership(membershipRole);
+      await access.setPrincipalGrants(
+        companyId,
+        "agent",
+        agentId,
+        grants,
+        req.actor.userId ?? null,
+      );
+
+      await logActivity(db, {
+        companyId,
+        actorType: "user",
+        actorId: req.actor.userId ?? "board",
+        action: "agent_membership.granted",
+        entityType: "agent",
+        entityId: agentId,
+        details: {
+          membershipRole,
+          homeCompanyId: agent.companyId,
+        },
+      });
+
+      res.status(201).json({
+        id: membership.id,
+        companyId: membership.companyId,
+        agentId: membership.principalId,
+        membershipRole: membership.membershipRole,
+        status: membership.status,
+        createdAt: membership.createdAt,
+        updatedAt: membership.updatedAt,
+      });
+    },
+  );
+
+  router.delete(
+    "/companies/:companyId/agents/:agentId/memberships",
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const agentId = req.params.agentId as string;
+      await assertCompanyPermission(req, companyId, "users:manage_permissions");
+
+      const agent = await agents.getById(agentId);
+      if (!agent) throw notFound("Agent not found");
+      if (agent.companyId === companyId) {
+        throw conflict(
+          "Agent home-company membership cannot be revoked here",
+        );
+      }
+
+      const existing = await db
+        .select()
+        .from(companyMemberships)
+        .where(
+          and(
+            eq(companyMemberships.companyId, companyId),
+            eq(companyMemberships.principalType, "agent"),
+            eq(companyMemberships.principalId, agentId),
+          ),
+        )
+        .then((rows) => rows[0] ?? null);
+      if (!existing) throw notFound("Agent membership not found");
+
+      const updated = await db
+        .update(companyMemberships)
+        .set({ status: "revoked", updatedAt: new Date() })
+        .where(eq(companyMemberships.id, existing.id))
+        .returning()
+        .then((rows) => rows[0]);
+
+      await access.setPrincipalGrants(
+        companyId,
+        "agent",
+        agentId,
+        [],
+        req.actor.userId ?? null,
+      );
+
+      await logActivity(db, {
+        companyId,
+        actorType: "user",
+        actorId: req.actor.userId ?? "board",
+        action: "agent_membership.revoked",
+        entityType: "agent",
+        entityId: agentId,
+        details: { homeCompanyId: agent.companyId },
+      });
+
+      res.json({
+        id: updated.id,
+        companyId: updated.companyId,
+        agentId: updated.principalId,
+        membershipRole: updated.membershipRole,
+        status: updated.status,
+        createdAt: updated.createdAt,
+        updatedAt: updated.updatedAt,
+      });
+    },
+  );
 
   router.get("/companies/:companyId/user-directory", async (req, res) => {
     const companyId = req.params.companyId as string;
