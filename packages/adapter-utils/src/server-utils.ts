@@ -651,6 +651,114 @@ export function ensurePathInEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...env, PATH: defaultPathForPlatform() };
 }
 
+// Names that must always be forwarded from the Paperclip host process to a
+// spawned child (coding CLIs, test runners, etc.). Anything not on this list
+// is stripped before merging per-agent env, so host-level secrets such as
+// GMAIL_REFRESH_TOKEN, OPENAI_API_KEY, HUBSPOT_PRIVATE_APP_TOKEN cannot leak
+// into an agent process just because they are set on the Paperclip server.
+// Per-agent env (stored per-agent in the DB and resolved via the secrets
+// service) is layered on top, so agents still get exactly the credentials
+// their membership/binding grants them — nothing more.
+const HOST_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
+  // Shell / path essentials
+  "PATH",
+  "Path",
+  "HOME",
+  "USERPROFILE",
+  "SHELL",
+  "PWD",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "USER",
+  "USERNAME",
+  "LOGNAME",
+  // Locale / time
+  "LANG",
+  "LANGUAGE",
+  "TZ",
+  // Terminal
+  "TERM",
+  "COLORTERM",
+  // Network proxy (needed to egress through a corporate proxy if configured)
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  // Windows basics
+  "SystemRoot",
+  "SYSTEMROOT",
+  "ComSpec",
+  "COMSPEC",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMFILES",
+  "ProgramFiles",
+  "PROGRAMFILES(X86)",
+  "ProgramFiles(x86)",
+  "windir",
+  "WINDIR",
+  // XDG base-dir spec (config/cache/data paths, not secrets)
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_RUNTIME_DIR",
+  // Adapter / Paperclip config directories (paths, not credentials).
+  // Credentials stored inside these dirs are filesystem-permissioned; the
+  // dir names themselves are safe to forward from the host.
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+  "CURSOR_HOME",
+  "PAPERCLIP_HOME",
+  "AGENT_HOME",
+  // Non-secret adapter command overrides + non-secret runtime flags.
+  "PAPERCLIP_OPENCODE_COMMAND",
+  "PAPERCLIP_PI_COMMAND",
+  "OPENCODE_DISABLE_PROJECT_CONFIG",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "ANTHROPIC_BEDROCK_BASE_URL",
+  "GOOGLE_GENAI_USE_GCA",
+  // Certificate trust (paths to trusted CA bundles, needed for corp TLS)
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+]);
+
+const HOST_ENV_ALLOWED_PREFIXES: ReadonlyArray<string> = [
+  "LC_", // LC_ALL, LC_CTYPE, LC_MESSAGES, …
+];
+
+function isHostEnvNameAllowed(name: string): boolean {
+  if (HOST_ENV_ALLOWLIST.has(name)) return true;
+  for (const prefix of HOST_ENV_ALLOWED_PREFIXES) {
+    if (name.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+/**
+ * Return a copy of the host `process.env` that contains only values safe to
+ * forward to a spawned agent process. Secrets set on the Paperclip host
+ * (OAuth refresh tokens, API keys, vendor credentials) are dropped.
+ *
+ * Usage: `{ ...filterProcessEnvForChild(process.env), ...perAgentEnv }`.
+ * Per-agent env still wins, so agents that legitimately need a credential
+ * receive it through their binding — not through host inheritance.
+ */
+export function filterProcessEnvForChild(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const filtered: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== "string") continue;
+    if (isHostEnvNameAllowed(key)) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
+}
+
 export async function ensureAbsoluteDirectory(
   cwd: string,
   opts: { createIfMissing?: boolean } = {},
@@ -1078,7 +1186,11 @@ export async function runChildProcess(
   const onLogError = opts.onLogError ?? ((err, id, msg) => console.warn({ err, runId: id }, msg));
 
   return new Promise<RunProcessResult>((resolve, reject) => {
-    const rawMerged: NodeJS.ProcessEnv = { ...process.env, ...opts.env };
+    // Only forward allowlisted host env vars to spawned agent processes so
+    // secrets accidentally exported on the Paperclip host (e.g.
+    // GMAIL_REFRESH_TOKEN on a dev machine or server) cannot silently reach
+    // an agent whose per-agent env does not bind them.
+    const rawMerged: NodeJS.ProcessEnv = { ...filterProcessEnvForChild(process.env), ...opts.env };
 
     // Strip Claude Code nesting-guard env vars so spawned `claude` processes
     // don't refuse to start with "cannot be launched inside another session".
